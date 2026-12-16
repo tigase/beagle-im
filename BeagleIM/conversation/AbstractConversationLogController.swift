@@ -34,7 +34,7 @@ class AbstractConversationLogController: NSViewController, NSTableViewDataSource
         }
     }
     
-    private let newestVisibleDateSubject = PassthroughSubject<Date,Never>();
+    private var newestVisibleDateSubject: PassthroughSubject<Date,Never>? = nil;
     
     private var hasFocus: Bool {
         return view.window?.isKeyWindow ?? false;
@@ -53,8 +53,10 @@ class AbstractConversationLogController: NSViewController, NSTableViewDataSource
     }
     
     override func viewWillAppear() {
+        newestVisibleDateSubject = PassthroughSubject<Date,Never>();
+        
         if let conversation = self.conversation {
-            newestVisibleDateSubject.onlyGreater().throttledSink(for: 0.5, scheduler: DispatchQueue.main, receiveValue: { date in
+            newestVisibleDateSubject?.onlyGreater().throttledSink(for: 0.5, scheduler: DispatchQueue.main, receiveValue: { date in
                 DBChatHistoryStore.instance.markAsRead(for: conversation, before: date);
             })
         }
@@ -66,6 +68,8 @@ class AbstractConversationLogController: NSViewController, NSTableViewDataSource
         NotificationCenter.default.addObserver(self, selector: #selector(didEndLiveScroll(_:)), name: NSScrollView.didEndLiveScrollNotification, object: self.tableView.enclosingScrollView);
         NotificationCenter.default.addObserver(self, selector: #selector(scrolledRowToVisible(_:)), name: ChatViewTableView.didScrollRowToVisible, object: self.tableView);
         NotificationCenter.default.addObserver(self, selector: #selector(didBecomeKeyWindow), name: NSWindow.didBecomeKeyNotification, object: nil);
+        NotificationCenter.default.addObserver(self, selector: #selector(didChangeOcclusionState), name:
+            NSWindow.didChangeOcclusionStateNotification, object: nil);
         NotificationCenter.default.addObserver(self, selector: #selector(boundsChange), name: NSView.boundsDidChangeNotification, object: self.tableView.enclosingScrollView?.contentView);
     }
     
@@ -81,10 +85,11 @@ class AbstractConversationLogController: NSViewController, NSTableViewDataSource
             NSEvent.removeMonitor(mouseMonitor);
         }
         NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil);
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil);
     }
     
     override func viewDidDisappear() {
-        newestVisibleDateSubject.send(completion: .finished);
+        newestVisibleDateSubject?.send(completion: .finished);
         super.viewDidDisappear();
     }
     
@@ -130,12 +135,22 @@ class AbstractConversationLogController: NSViewController, NSTableViewDataSource
             return;
         }
         
-        newestVisibleDateSubject.send(since);
+        newestVisibleDateSubject?.send(since);
+    }
+    
+    func markUnreadAsReadUpToNewestVisibleRow() {
+        if conversation.unread > 0 {
+            markAsReadUpToNewestVisibleRow();
+        }
     }
     
     @objc func didBecomeKeyWindow(_ notification: Notification) {
-        if conversation.unread > 0 {
-            markAsReadUpToNewestVisibleRow();
+        markUnreadAsReadUpToNewestVisibleRow()
+    }
+    
+    @objc func didChangeOcclusionState(_ notification: Notification) {
+        if view.window?.occlusionState.contains(.visible) ?? false {
+            markUnreadAsReadUpToNewestVisibleRow()
         }
     }
     
@@ -146,9 +161,7 @@ class AbstractConversationLogController: NSViewController, NSTableViewDataSource
     }
     
     @objc func boundsChange(_ notification: Notification) {
-        if conversation.unread > 0 {
-            markAsReadUpToNewestVisibleRow();
-        }
+        markUnreadAsReadUpToNewestVisibleRow()
         if prevBounds.width != self.tableView.bounds.width {
             if tableView.rows(in: tableView.visibleRect).contains(0) {
                 DispatchQueue.main.async { [weak self] in
